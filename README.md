@@ -42,9 +42,9 @@ cp .env.example .env.local
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY` (faqat serverda!)
-- `AI_MINOR_COMPLIANCE_MODE` (`strict` — voyaga yetmaganlar uchun 18+ cheklovli provayderlarni bloklaydi)
-- `AI_PROVIDER` (`openai` | `anthropic` | `none`) va mos API kaliti (`OPENAI_API_KEY` yoki `ANTHROPIC_API_KEY`)
-  > Eslatma: Standart self-serve `gemini` (Google AI Studio) va `groq` (GroqCloud) xizmat shartlari 18 yoshdan kichik foydalanuvchilar kiradigan ilovalarga ruxsat bermagani sababli `strict` rejimda avtomatik bloklanadi.
+- `AI_MINOR_COMPLIANCE_MODE` (`standard` | `strict`)
+- `AI_PROVIDER` (`groq` | `gemini` | `openai` | `anthropic` | `none`) va `AI_FALLBACK_PROVIDER` (ixtiyoriy zaxira provayder)
+- Mos API kaliti (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` yoki `ANTHROPIC_API_KEY`)
 
 ### 2.3. Ma’lumotlar bazasi migratsiyalari va Demo Seed
 Supabase SQL Editor yoki Supabase CLI orqali quyidagi fayllarni ketma-ket bajaring:

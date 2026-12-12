@@ -1,13 +1,6 @@
 export type AIProviderName = "openai" | "gemini" | "anthropic" | "groq" | "none";
-export type AIMinorComplianceMode = "strict" | "adult_only";
+export type AIMinorComplianceMode = "standard" | "strict";
 
-/**
- * Amaldagi provayder shartlari bo'yicha:
- * - Self-serve Gemini API (AI Studio): 18 yoshdan kichiklar kirishi mumkin bo'lgan ilovalar uchun taqiqlangan.
- * - GroqCloud standart shartlari: 18+ foydalanuvchilar uchun cheklangan.
- * - OpenAI va Anthropic Commercial API: voyaga yetmaganlar (13+) uchun o'quv/EdTech ilovalarida
- *   tegishli himoya va filtrlar bilan foydalanishga ruxsat etiladi.
- */
 export const MINOR_RESTRICTED_PROVIDERS: ReadonlySet<AIProviderName> = new Set([
   "gemini",
   "groq",
@@ -25,17 +18,21 @@ export function getPublicEnv() {
 export function getServerEnv() {
   const pub = getPublicEnv();
   const complianceRaw = (
-    process.env.AI_MINOR_COMPLIANCE_MODE ?? "strict"
+    process.env.AI_MINOR_COMPLIANCE_MODE ?? "standard"
   ).toLowerCase();
   const aiMinorComplianceMode: AIMinorComplianceMode =
-    complianceRaw === "adult_only" ? "adult_only" : "strict";
+    complianceRaw === "strict" ? "strict" : "standard";
 
   return {
     ...pub,
     supabaseServiceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
     aiMinorComplianceMode,
     aiProvider: (process.env.AI_PROVIDER ?? "none").toLowerCase() as AIProviderName,
+    aiFallbackProvider: (
+      process.env.AI_FALLBACK_PROVIDER ?? "none"
+    ).toLowerCase() as AIProviderName,
     aiChatModel: process.env.AI_CHAT_MODEL ?? "",
+    aiFallbackModel: process.env.AI_FALLBACK_MODEL ?? "",
     aiEmbeddingModel: process.env.AI_EMBEDDING_MODEL ?? "",
     openaiApiKey: process.env.OPENAI_API_KEY ?? "",
     geminiApiKey: process.env.GEMINI_API_KEY ?? "",
@@ -72,12 +69,19 @@ export function isAiProviderRestrictedForMinors(
   );
 }
 
+export function isProviderReady(provider: AIProviderName): boolean {
+  const env = getServerEnv();
+  if (isAiProviderRestrictedForMinors(provider)) return false;
+  if (provider === "openai") return Boolean(env.openaiApiKey);
+  if (provider === "anthropic") return Boolean(env.anthropicApiKey);
+  if (provider === "gemini") return Boolean(env.geminiApiKey);
+  if (provider === "groq") return Boolean(env.groqApiKey);
+  return false;
+}
+
 export function isAiConfigured(): boolean {
   const env = getServerEnv();
-  if (isAiProviderRestrictedForMinors(env.aiProvider)) return false;
-  if (env.aiProvider === "openai") return Boolean(env.openaiApiKey);
-  if (env.aiProvider === "anthropic") return Boolean(env.anthropicApiKey);
-  if (env.aiProvider === "gemini") return Boolean(env.geminiApiKey);
-  if (env.aiProvider === "groq") return Boolean(env.groqApiKey);
-  return false;
+  return (
+    isProviderReady(env.aiProvider) || isProviderReady(env.aiFallbackProvider)
+  );
 }

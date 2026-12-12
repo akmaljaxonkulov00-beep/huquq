@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const browserChannel = process.env.PLAYWRIGHT_CHANNEL || "chrome";
+const e2ePort = Number(process.env.PLAYWRIGHT_PORT || 3012);
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -8,7 +9,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: `http://127.0.0.1:${e2ePort}`,
     channel: browserChannel,
     trace: "on-first-retry",
   },
@@ -17,9 +18,9 @@ export default defineConfig({
     { name: "mobile", use: { ...devices["Pixel 5"], channel: browserChannel } },
   ],
   webServer: {
-    command: "npm run start",
-    url: "http://127.0.0.1:3000/api/health",
-    reuseExistingServer: true,
+    command: `npx next start -p ${e2ePort}`,
+    url: `http://127.0.0.1:${e2ePort}/api/health`,
+    reuseExistingServer: false,
     timeout: 60_000,
   },
 });

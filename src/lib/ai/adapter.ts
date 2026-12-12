@@ -1,8 +1,9 @@
 import { z } from "zod";
 import {
   getServerEnv,
-  isAiConfigured,
   isAiProviderRestrictedForMinors,
+  isProviderReady,
+  type AIProviderName,
 } from "@/lib/env";
 import { getAIModelConfig, logAISafeEvent } from "@/lib/ai/config";
 
@@ -38,7 +39,7 @@ export interface AIProviderAdapter {
 export class AINotConfiguredError extends Error {
   readonly code = "AI_NOT_CONFIGURED";
   constructor(
-    message = "AI provayderi sozlanmagan. Server muhitida ruxsat etilgan AI_PROVIDER (openai yoki anthropic) va tegishli API kalitini kiriting."
+    message = "AI provayderi sozlanmagan. Server muhitida AI_PROVIDER va tegishli API kalitini kiriting."
   ) {
     super(message);
     this.name = "AINotConfiguredError";
@@ -49,7 +50,7 @@ export class AIProviderComplianceError extends Error {
   readonly code = "AI_PROVIDER_COMPLIANCE_BLOCKED";
   constructor(
     provider: string,
-    message = `Tanlangan "${provider}" provayderi amaldagi yosh va foydalanish shartlariga ko'ra voyaga yetmagan (18-) o'quvchilar kiradigan platforma uchun o'chirilgan. Iltimos, anthropic yoki openai provayderidan foydalaning.`
+    message = `Tanlangan "${provider}" provayderi AI_MINOR_COMPLIANCE_MODE=strict rejimida cheklangan.`
   ) {
     super(message);
     this.name = "AIProviderComplianceError";
@@ -90,7 +91,13 @@ async function fetchWithTimeout(
 }
 
 abstract class BaseAIAdapter implements AIProviderAdapter {
-  abstract readonly providerName: string;
+  abstract readonly providerName: AIProviderName;
+  protected readonly isFallback: boolean;
+
+  constructor(isFallback = false) {
+    this.isFallback = isFallback;
+  }
+
   abstract isAvailable(): boolean;
   abstract complete(request: AICompletionRequest): Promise<AICompletionResponse>;
 
@@ -98,12 +105,12 @@ abstract class BaseAIAdapter implements AIProviderAdapter {
     request: AICompletionRequest,
     schema: z.ZodType<T>
   ): Promise<{ data: T; usageTokens: number; provider: string; model: string }> {
-    const cfg = getAIModelConfig();
+    const cfg = getAIModelConfig(this.providerName, this.isFallback);
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= cfg.maxRetries; attempt += 1) {
-      const response = await this.complete({ ...request, jsonMode: true });
       try {
+        const response = await this.complete({ ...request, jsonMode: true });
         const jsonText = extractJsonBlock(response.content);
         const parsed = JSON.parse(jsonText);
         const validated = schema.safeParse(parsed);
@@ -119,12 +126,13 @@ abstract class BaseAIAdapter implements AIProviderAdapter {
           `AI JSON schema xatosi: ${validated.error.issues.map((i) => i.message).join("; ")}`
         );
       } catch (err) {
+        if (err instanceof AINotConfiguredError || err instanceof AIProviderComplianceError) {
+          throw err;
+        }
         lastError =
-          err instanceof AIOutputValidationError
-            ? err
-            : new AIOutputValidationError(
-                err instanceof Error ? err.message : "AI JSON tahlil xatosi."
-              );
+          err instanceof SyntaxError
+            ? new AIOutputValidationError(err.message)
+            : err;
       }
     }
 
@@ -132,26 +140,26 @@ abstract class BaseAIAdapter implements AIProviderAdapter {
       event: "ai_request_error",
       provider: this.providerName,
       model: cfg.chatModel,
-      reason: "structured_output_validation_failed",
+      reason:
+        lastError instanceof AIOutputValidationError
+          ? "structured_output_validation_failed"
+          : "provider_request_failed",
     });
 
-    throw lastError instanceof Error
-      ? lastError
-      : new AIOutputValidationError();
+    throw lastError instanceof Error ? lastError : new AIOutputValidationError();
   }
 }
 
 class OpenAIAdapter extends BaseAIAdapter {
-  readonly providerName = "openai";
+  readonly providerName = "openai" as const;
 
   isAvailable(): boolean {
-    const env = getServerEnv();
-    return env.aiProvider === "openai" && Boolean(env.openaiApiKey);
+    return isProviderReady("openai");
   }
 
   async complete(request: AICompletionRequest): Promise<AICompletionResponse> {
     const env = getServerEnv();
-    const cfg = getAIModelConfig();
+    const cfg = getAIModelConfig("openai", this.isFallback);
     if (!this.isAvailable()) throw new AINotConfiguredError();
     const model = cfg.chatModel || "gpt-4o-mini";
     const started = Date.now();
@@ -210,16 +218,15 @@ class OpenAIAdapter extends BaseAIAdapter {
 }
 
 class AnthropicAdapter extends BaseAIAdapter {
-  readonly providerName = "anthropic";
+  readonly providerName = "anthropic" as const;
 
   isAvailable(): boolean {
-    const env = getServerEnv();
-    return env.aiProvider === "anthropic" && Boolean(env.anthropicApiKey);
+    return isProviderReady("anthropic");
   }
 
   async complete(request: AICompletionRequest): Promise<AICompletionResponse> {
     const env = getServerEnv();
-    const cfg = getAIModelConfig();
+    const cfg = getAIModelConfig("anthropic", this.isFallback);
     if (!this.isAvailable()) throw new AINotConfiguredError();
     const model = cfg.chatModel || "claude-3-5-sonnet-latest";
     const started = Date.now();
@@ -290,18 +297,11 @@ class AnthropicAdapter extends BaseAIAdapter {
   }
 }
 
-/**
- * Gemini Adapter (Self-serve Google AI Studio).
- * Eslatma: Amaldagi Gemini API Additional Terms <18 foydalanuvchilar kiradigan ilovalarni
- * taqiqlagani uchun AI_MINOR_COMPLIANCE_MODE=strict rejimida avtomatik bloklanadi.
- */
 class GeminiAdapter extends BaseAIAdapter {
-  readonly providerName = "gemini";
+  readonly providerName = "gemini" as const;
 
   isAvailable(): boolean {
-    const env = getServerEnv();
-    if (isAiProviderRestrictedForMinors("gemini")) return false;
-    return env.aiProvider === "gemini" && Boolean(env.geminiApiKey);
+    return isProviderReady("gemini");
   }
 
   async complete(request: AICompletionRequest): Promise<AICompletionResponse> {
@@ -309,9 +309,10 @@ class GeminiAdapter extends BaseAIAdapter {
       throw new AIProviderComplianceError("gemini");
     }
     const env = getServerEnv();
-    const cfg = getAIModelConfig();
+    const cfg = getAIModelConfig("gemini", this.isFallback);
     if (!this.isAvailable()) throw new AINotConfiguredError();
-    const model = cfg.chatModel || "gemini-2.5-flash";
+    const model = cfg.chatModel || "gemini-flash-lite-latest";
+    const started = Date.now();
 
     const systemInstruction = request.messages
       .filter((m) => m.role === "system")
@@ -349,6 +350,14 @@ class GeminiAdapter extends BaseAIAdapter {
     );
 
     if (!res.ok) {
+      logAISafeEvent({
+        event: "ai_request_error",
+        provider: this.providerName,
+        model,
+        statusCode: res.status,
+        durationMs: Date.now() - started,
+        reason: "provider_http_error",
+      });
       throw new Error(`Gemini API xatosi: ${res.status}`);
     }
 
@@ -356,6 +365,14 @@ class GeminiAdapter extends BaseAIAdapter {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       usageMetadata?: { totalTokenCount?: number };
     };
+
+    logAISafeEvent({
+      event: "ai_request_ok",
+      provider: this.providerName,
+      model,
+      statusCode: 200,
+      durationMs: Date.now() - started,
+    });
 
     return {
       content: json.candidates?.[0]?.content?.parts?.[0]?.text ?? "",
@@ -366,18 +383,11 @@ class GeminiAdapter extends BaseAIAdapter {
   }
 }
 
-/**
- * Groq Adapter.
- * Eslatma: Groq Services Agreement 18+ yosh chekloviga ega bo'lgani uchun
- * AI_MINOR_COMPLIANCE_MODE=strict rejimida avtomatik bloklanadi.
- */
 class GroqAdapter extends BaseAIAdapter {
-  readonly providerName = "groq";
+  readonly providerName = "groq" as const;
 
   isAvailable(): boolean {
-    const env = getServerEnv();
-    if (isAiProviderRestrictedForMinors("groq")) return false;
-    return env.aiProvider === "groq" && Boolean(env.groqApiKey);
+    return isProviderReady("groq");
   }
 
   async complete(request: AICompletionRequest): Promise<AICompletionResponse> {
@@ -385,9 +395,10 @@ class GroqAdapter extends BaseAIAdapter {
       throw new AIProviderComplianceError("groq");
     }
     const env = getServerEnv();
-    const cfg = getAIModelConfig();
+    const cfg = getAIModelConfig("groq", this.isFallback);
     if (!this.isAvailable()) throw new AINotConfiguredError();
-    const model = cfg.chatModel || "llama-3.3-70b-versatile";
+    const model = cfg.chatModel || "openai/gpt-oss-120b";
+    const started = Date.now();
 
     const res = await fetchWithTimeout(
       "https://api.groq.com/openai/v1/chat/completions",
@@ -409,6 +420,14 @@ class GroqAdapter extends BaseAIAdapter {
     );
 
     if (!res.ok) {
+      logAISafeEvent({
+        event: "ai_request_error",
+        provider: this.providerName,
+        model,
+        statusCode: res.status,
+        durationMs: Date.now() - started,
+        reason: "provider_http_error",
+      });
       throw new Error(`Groq API xatosi: ${res.status}`);
     }
 
@@ -416,6 +435,14 @@ class GroqAdapter extends BaseAIAdapter {
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { total_tokens?: number };
     };
+
+    logAISafeEvent({
+      event: "ai_request_ok",
+      provider: this.providerName,
+      model,
+      statusCode: 200,
+      durationMs: Date.now() - started,
+    });
 
     return {
       content: json.choices?.[0]?.message?.content ?? "",
@@ -427,9 +454,9 @@ class GroqAdapter extends BaseAIAdapter {
 }
 
 class RestrictedComplianceAdapter extends BaseAIAdapter {
-  readonly providerName: string;
-  constructor(providerName: string) {
-    super();
+  readonly providerName: AIProviderName;
+  constructor(providerName: AIProviderName) {
+    super(false);
     this.providerName = providerName;
   }
   isAvailable(): boolean {
@@ -446,7 +473,7 @@ class RestrictedComplianceAdapter extends BaseAIAdapter {
 }
 
 class UnconfiguredAIAdapter extends BaseAIAdapter {
-  readonly providerName = "none";
+  readonly providerName = "none" as const;
   isAvailable(): boolean {
     return false;
   }
@@ -455,15 +482,36 @@ class UnconfiguredAIAdapter extends BaseAIAdapter {
   }
 }
 
-export function getAIAdapter(): AIProviderAdapter {
-  const env = getServerEnv();
-  if (isAiProviderRestrictedForMinors(env.aiProvider)) {
-    return new RestrictedComplianceAdapter(env.aiProvider);
+function buildAdapterFor(
+  provider: AIProviderName,
+  isFallback = false
+): AIProviderAdapter {
+  if (isAiProviderRestrictedForMinors(provider)) {
+    return new RestrictedComplianceAdapter(provider);
   }
-  if (!isAiConfigured()) return new UnconfiguredAIAdapter();
-  if (env.aiProvider === "openai") return new OpenAIAdapter();
-  if (env.aiProvider === "anthropic") return new AnthropicAdapter();
-  if (env.aiProvider === "gemini") return new GeminiAdapter();
-  if (env.aiProvider === "groq") return new GroqAdapter();
+  if (!isProviderReady(provider)) {
+    return new UnconfiguredAIAdapter();
+  }
+  if (provider === "openai") return new OpenAIAdapter(isFallback);
+  if (provider === "anthropic") return new AnthropicAdapter(isFallback);
+  if (provider === "gemini") return new GeminiAdapter(isFallback);
+  if (provider === "groq") return new GroqAdapter(isFallback);
   return new UnconfiguredAIAdapter();
+}
+
+export function getAIAdapter(providerOverride?: AIProviderName): AIProviderAdapter {
+  const env = getServerEnv();
+  return buildAdapterFor(providerOverride ?? env.aiProvider, false);
+}
+
+export function getFallbackAIAdapter(): AIProviderAdapter | null {
+  const env = getServerEnv();
+  if (
+    env.aiFallbackProvider === "none" ||
+    env.aiFallbackProvider === env.aiProvider
+  ) {
+    return null;
+  }
+  if (!isProviderReady(env.aiFallbackProvider)) return null;
+  return buildAdapterFor(env.aiFallbackProvider, true);
 }

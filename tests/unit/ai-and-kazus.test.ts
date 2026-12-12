@@ -6,11 +6,12 @@ import {
   AIProviderComplianceError,
   getAIAdapter,
 } from "@/lib/ai/adapter";
+import { generateStructuredAIResponse } from "@/lib/ai/service";
 import { isAiConfigured, isAiProviderRestrictedForMinors } from "@/lib/env";
 import { answerFromUploadedMaterial } from "@/services/ai-teacher.service";
 import { evaluateKazusSolution } from "@/services/kazus.service";
 
-describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", () => {
+describe("AI adapter, fallback, minor compliance, AI Teacher RAG & Kazus Lab grounding", () => {
   const origEnv = { ...process.env };
 
   afterEach(() => {
@@ -20,6 +21,7 @@ describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", (
 
   it("throws AINotConfiguredError when AI_PROVIDER is not configured", async () => {
     process.env.AI_PROVIDER = "none";
+    process.env.AI_FALLBACK_PROVIDER = "none";
     const adapter = getAIAdapter();
     expect(adapter.isAvailable()).toBe(false);
     await expect(
@@ -27,13 +29,54 @@ describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", (
     ).rejects.toBeInstanceOf(AINotConfiguredError);
   });
 
-  it("blocks self-serve Gemini and Groq providers under strict minor compliance mode", async () => {
+  it("enables Groq and Gemini in standard mode and fails over from primary to fallback", async () => {
+    process.env.AI_MINOR_COMPLIANCE_MODE = "standard";
+    process.env.AI_PROVIDER = "groq";
+    process.env.GROQ_API_KEY = "test-groq-key";
+    process.env.AI_FALLBACK_PROVIDER = "gemini";
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    process.env.AI_MAX_RETRIES = "0";
+
+    expect(isAiProviderRestrictedForMinors("groq")).toBe(false);
+    expect(isAiProviderRestrictedForMinors("gemini")).toBe(false);
+    expect(isAiConfigured()).toBe(true);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("api.groq.com")) {
+        return new Response("Server overloaded", { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify({ ok: true, reply: "Gemini zaxira javobi" }) }],
+              },
+            },
+          ],
+          usageMetadata: { totalTokenCount: 42 },
+        }),
+        { status: 200 }
+      );
+    });
+
+    const out = await generateStructuredAIResponse(
+      { messages: [{ role: "user", content: "Salom" }] },
+      z.object({ ok: z.boolean(), reply: z.string() })
+    );
+
+    expect(out.provider).toBe("gemini");
+    expect(out.data.reply).toBe("Gemini zaxira javobi");
+    expect(out.usageTokens).toBe(42);
+  });
+
+  it("blocks self-serve Gemini and Groq providers when AI_MINOR_COMPLIANCE_MODE=strict", async () => {
     process.env.AI_MINOR_COMPLIANCE_MODE = "strict";
 
     process.env.AI_PROVIDER = "gemini";
     process.env.GEMINI_API_KEY = "test-gemini-key";
     expect(isAiProviderRestrictedForMinors("gemini")).toBe(true);
-    expect(isAiConfigured()).toBe(false);
     await expect(
       getAIAdapter().complete({ messages: [{ role: "user", content: "Salom" }] })
     ).rejects.toBeInstanceOf(AIProviderComplianceError);
@@ -41,7 +84,6 @@ describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", (
     process.env.AI_PROVIDER = "groq";
     process.env.GROQ_API_KEY = "test-groq-key";
     expect(isAiProviderRestrictedForMinors("groq")).toBe(true);
-    expect(isAiConfigured()).toBe(false);
     await expect(
       getAIAdapter().complete({ messages: [{ role: "user", content: "Salom" }] })
     ).rejects.toBeInstanceOf(AIProviderComplianceError);
@@ -73,6 +115,7 @@ describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", (
 
   it("retries and throws AIOutputValidationError on malformed AI JSON output", async () => {
     process.env.AI_PROVIDER = "openai";
+    process.env.AI_FALLBACK_PROVIDER = "none";
     process.env.OPENAI_API_KEY = "sk-test-fake-key";
     process.env.AI_MAX_RETRIES = "1";
 
@@ -121,6 +164,7 @@ describe("AI adapter, minor compliance, AI Teacher RAG & Kazus Lab grounding", (
 
   it("strips hallucinated articles and discloses uncertainty in Kazus Lab when articles are unverified", async () => {
     process.env.AI_PROVIDER = "openai";
+    process.env.AI_FALLBACK_PROVIDER = "none";
     process.env.OPENAI_API_KEY = "sk-test-fake-key";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>

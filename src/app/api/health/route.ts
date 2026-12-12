@@ -16,6 +16,7 @@ export async function GET() {
       supabaseAdminConfigured: isSupabaseAdminConfigured(),
       aiConfigured: isAiConfigured(),
       aiProvider: env.aiProvider,
+      aiFallbackProvider: env.aiFallbackProvider,
       aiMinorComplianceMode: env.aiMinorComplianceMode,
       aiMinorComplianceBlocked: isAiProviderRestrictedForMinors(env.aiProvider),
       googleOAuthEnabled: env.googleOAuthEnabled,

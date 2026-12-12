@@ -1,10 +1,16 @@
 import type { z } from "zod";
 import {
+  AINotConfiguredError,
+  AIProviderComplianceError,
   getAIAdapter,
+  getFallbackAIAdapter,
   type AICompletionRequest,
   type AIMessageInput,
 } from "@/lib/ai/adapter";
-import { MINOR_SAFE_EDUCATIONAL_GUARDRAIL } from "@/lib/ai/config";
+import {
+  logAISafeEvent,
+  MINOR_SAFE_EDUCATIONAL_GUARDRAIL,
+} from "@/lib/ai/config";
 
 function withSafetyGuardrail(messages: AIMessageInput[]): AIMessageInput[] {
   const hasSystem = messages.some((m) => m.role === "system");
@@ -20,18 +26,46 @@ function withSafetyGuardrail(messages: AIMessageInput[]): AIMessageInput[] {
 
 /**
  * Barcha AI modullari uchun yagona kirish nuqtasi (AI Service).
- * Provayderdan mustaqil adapter va yosh xavfsizligi qoidalarini birlashtiradi.
+ * Asosiy provayder xato qaytarsa va AI_FALLBACK_PROVIDER sozlangan bo'lsa, avtomatik zaxira provayderga o'tadi.
  */
 export async function generateStructuredAIResponse<T>(
   request: AICompletionRequest,
   schema: z.ZodType<T>
 ): Promise<{ data: T; usageTokens: number; provider: string; model: string }> {
-  const adapter = getAIAdapter();
-  return adapter.generateStructured(
-    {
-      ...request,
-      messages: withSafetyGuardrail(request.messages),
-    },
-    schema
-  );
+  const guardedRequest: AICompletionRequest = {
+    ...request,
+    messages: withSafetyGuardrail(request.messages),
+  };
+
+  const primary = getAIAdapter();
+  const fallback = getFallbackAIAdapter();
+
+  if (primary.isAvailable()) {
+    try {
+      return await primary.generateStructured(guardedRequest, schema);
+    } catch (err) {
+      if (err instanceof AIProviderComplianceError) {
+        throw err;
+      }
+      if (fallback && fallback.isAvailable()) {
+        logAISafeEvent({
+          event: "ai_fallback_triggered",
+          provider: fallback.providerName,
+          reason: err instanceof Error ? err.message : "primary_failed",
+        });
+        return fallback.generateStructured(guardedRequest, schema);
+      }
+      throw err;
+    }
+  }
+
+  if (fallback && fallback.isAvailable()) {
+    return fallback.generateStructured(guardedRequest, schema);
+  }
+
+  if (primary.providerName !== "none") {
+    return primary.generateStructured(guardedRequest, schema);
+  }
+
+  throw new AINotConfiguredError();
 }
