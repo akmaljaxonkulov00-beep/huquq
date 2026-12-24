@@ -78,6 +78,12 @@ export async function PATCH(request: Request) {
     return apiError("SETTINGS_UPDATE_FAILED", settingsErr.message, 400);
   }
 
+  // Haftalik reyting ko'rinishini profil sozlamasi bilan darhol sinxronlash
+  await supabase
+    .from("leaderboard_entries")
+    .update({ is_visible: d.leaderboardOptIn, display_name: d.fullName })
+    .eq("user_id", user.userId);
+
   return apiOk({ updated: true });
 }
 

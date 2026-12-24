@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Award,
+  Bell,
   BookOpen,
   Brain,
   Compass,
@@ -59,6 +60,37 @@ export function AppShell({
   const router = useRouter();
   const { resolvedTheme, toggleTheme } = useTheme();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<
+    Array<{ id: string; title: string; body: string; is_read: boolean; action_url: string | null }>
+  >([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/notifications")
+      .then((r) => r.json())
+      .then((json) => {
+        if (active && json?.ok) {
+          setNotifications(json.data.notifications ?? []);
+          setUnreadCount(Number(json.data.unreadCount ?? 0));
+        }
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [pathname]);
+
+  const markAllRead = async () => {
+    await fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markAllRead: true }),
+    });
+    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+    setUnreadCount(0);
+  };
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -127,6 +159,19 @@ export function AppShell({
           <p className="truncate text-xs text-[var(--text-secondary)]">{userEmail}</p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setNotifOpen(!notifOpen)}
+            aria-label="Bildirishnomalar"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+          >
+            <Bell className="h-4 w-4" />
+            {unreadCount > 0 ? (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                {unreadCount > 9 ? "9+" : unreadCount}
+              </span>
+            ) : null}
+          </button>
           <button
             type="button"
             onClick={toggleTheme}
@@ -207,6 +252,72 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      {notifOpen ? (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="fixed inset-0 bg-black/30"
+            onClick={() => setNotifOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex h-full w-full max-w-sm flex-col bg-[var(--bg-surface)] p-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                Bildirishnomalar ({unreadCount})
+              </h2>
+              <div className="flex items-center gap-2">
+                {unreadCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void markAllRead()}
+                    className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                  >
+                    Barchasini o‘qilgan
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setNotifOpen(false)}
+                  aria-label="Yopish"
+                  className="rounded-lg p-1 hover:bg-[var(--bg-muted)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="mt-3 flex-1 space-y-2 overflow-y-auto text-xs">
+              {notifications.length === 0 ? (
+                <p className="py-8 text-center text-[var(--text-secondary)]">
+                  Hozircha bildirishnomalar yo‘q.
+                </p>
+              ) : (
+                notifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`rounded-xl border p-3 ${
+                      n.is_read
+                        ? "border-[var(--border-subtle)] opacity-75"
+                        : "border-blue-300 bg-blue-50/50 dark:border-blue-800 dark:bg-blue-950/30"
+                    }`}
+                  >
+                    <p className="font-semibold text-[var(--text-primary)]">{n.title}</p>
+                    <p className="mt-1 text-[var(--text-secondary)]">{n.body}</p>
+                    {n.action_url ? (
+                      <Link
+                        href={n.action_url}
+                        onClick={() => setNotifOpen(false)}
+                        className="mt-1.5 inline-block text-blue-600 hover:underline dark:text-blue-400"
+                      >
+                        Ochish →
+                      </Link>
+                    ) : null}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

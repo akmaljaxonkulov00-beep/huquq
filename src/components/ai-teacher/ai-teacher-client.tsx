@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Send } from "lucide-react";
+import { Send, Trash2 } from "lucide-react";
 import {
   Button,
   Card,
@@ -143,6 +143,17 @@ export function AITeacherClient() {
     }
   };
 
+  const handleDeleteSession = async (id: string) => {
+    const res = await fetch(`/api/ai-teacher/sessions/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      pushToast({ kind: "info", title: "Sessiya o‘chirildi" });
+      if (activeSession?.id === id) {
+        router.push("/ai-teacher");
+      }
+      await loadSessions();
+    }
+  };
+
   const docAnalysis = activeSession?.uploaded_documents?.document_analysis?.[0];
 
   return (
@@ -184,12 +195,22 @@ export function AITeacherClient() {
                     Rejim: {s.mode.toUpperCase()} • {formatUzDateTime(s.updated_at)}
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  onClick={() => router.push(`/ai-teacher?sessionId=${s.id}`)}
-                >
-                  Davom ettirish
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => router.push(`/ai-teacher?sessionId=${s.id}`)}
+                  >
+                    Davom ettirish
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Sessiyani o'chirish"
+                    onClick={() => void handleDeleteSession(s.id)}
+                  >
+                    <Trash2 className="h-4 w-4 text-rose-600" />
+                  </Button>
+                </div>
               </Card>
             ))}
           </div>

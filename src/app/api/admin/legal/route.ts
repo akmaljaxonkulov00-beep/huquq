@@ -1,6 +1,7 @@
 import { apiError, apiOk } from "@/lib/security/rate-limit";
 import { requireAdminUser } from "@/lib/auth/guards";
 import { AdminLegalDocSchema } from "@/lib/validation/schemas";
+import { isValidUuid } from "@/lib/utils";
 import {
   compareLegalDocumentVersions,
   extractArticlesFromLegalText,
@@ -14,7 +15,7 @@ export async function GET(request: Request) {
   const { supabase } = guard;
   const { data, error } = await supabase
     .from("legal_documents")
-    .select("*, legal_document_versions(*)")
+    .select("*, legal_document_versions(*), legal_changes(*)")
     .order("updated_at", { ascending: false });
 
   if (error) return apiError("ADMIN_LEGAL_ERROR", error.message, 400);
@@ -38,7 +39,6 @@ export async function POST(request: Request) {
   const { user, supabase } = guard;
   const d = parsed.data;
 
-  // Mavjud nomdagi hujjat bo'lsa yangi versiya qo'shamiz va diff chiqaramiz
   const { data: existingDoc } = await supabase
     .from("legal_documents")
     .select("*")
@@ -70,6 +70,15 @@ export async function POST(request: Request) {
       return apiError("LEGAL_DOC_CREATE_FAILED", docErr?.message ?? "Xatolik", 400);
     }
     docId = createdDoc.id;
+  } else {
+    await supabase
+      .from("legal_documents")
+      .update({
+        last_checked_at: new Date().toISOString().slice(0, 10),
+        official_url: d.officialUrl ?? existingDoc.official_url,
+        status: d.status,
+      })
+      .eq("id", docId);
   }
 
   const { data: prevVersions } = await supabase
@@ -140,8 +149,107 @@ export async function POST(request: Request) {
     action: "IMPORT_LEGAL_DOCUMENT",
     entityType: "legal_documents",
     entityId: docId,
-    changes: { title: d.title, versionLabel: d.versionLabel },
+    changes: { title: d.title, versionLabel: d.versionLabel, articles: parsedArticles.length },
   });
 
-  return apiOk({ documentId: docId, version: newVersion }, 201);
+  return apiOk({ documentId: docId, version: newVersion, extractedArticles: parsedArticles.length }, 201);
+}
+
+export async function PATCH(request: Request) {
+  const guard = await requireAdminUser(request);
+  if (!guard.ok) return guard.response;
+
+  const body = (await request.json().catch(() => null)) as {
+    id?: string;
+    title?: string;
+    docNumber?: string | null;
+    category?: string;
+    sourceName?: string;
+    officialUrl?: string | null;
+    status?: "draft" | "published" | "archived";
+    isDemo?: boolean;
+  } | null;
+
+  if (!body?.id || !isValidUuid(body.id)) {
+    return apiError("VALIDATION_ERROR", "Hujjat ID si noto'g'ri.", 400);
+  }
+
+  const { user, supabase } = guard;
+  const updates: Record<string, unknown> = {
+    last_checked_at: new Date().toISOString().slice(0, 10),
+  };
+  if (body.title) updates.title = body.title.trim();
+  if (body.docNumber !== undefined) updates.doc_number = body.docNumber || null;
+  if (body.category) updates.category = body.category.trim();
+  if (body.sourceName) updates.source_name = body.sourceName.trim();
+  if (body.officialUrl !== undefined) updates.official_url = body.officialUrl || null;
+  if (body.status && ["draft", "published", "archived"].includes(body.status)) {
+    updates.status = body.status;
+  }
+  if (typeof body.isDemo === "boolean") updates.is_demo = body.isDemo;
+
+  const { data: updated, error } = await supabase
+    .from("legal_documents")
+    .update(updates)
+    .eq("id", body.id)
+    .select("*")
+    .single();
+
+  if (error) return apiError("LEGAL_DOC_UPDATE_FAILED", error.message, 400);
+
+  await recordAdminAuditLog(supabase, {
+    adminUserId: user.userId,
+    action: "UPDATE_LEGAL_DOCUMENT",
+    entityType: "legal_documents",
+    entityId: body.id,
+    changes: updates,
+  });
+
+  return apiOk({ document: updated });
+}
+
+export async function DELETE(request: Request) {
+  const guard = await requireAdminUser(request);
+  if (!guard.ok) return guard.response;
+
+  const { searchParams } = new URL(request.url);
+  const id = searchParams.get("id") ?? "";
+  const versionId = searchParams.get("versionId");
+
+  const { user, supabase } = guard;
+
+  if (versionId) {
+    if (!isValidUuid(versionId)) {
+      return apiError("VALIDATION_ERROR", "Versiya ID si noto'g'ri.", 400);
+    }
+    const { error } = await supabase
+      .from("legal_document_versions")
+      .delete()
+      .eq("id", versionId);
+    if (error) return apiError("LEGAL_VERSION_DELETE_FAILED", error.message, 400);
+
+    await recordAdminAuditLog(supabase, {
+      adminUserId: user.userId,
+      action: "DELETE_LEGAL_VERSION",
+      entityType: "legal_document_versions",
+      entityId: versionId,
+    });
+    return apiOk({ deleted: true });
+  }
+
+  if (!isValidUuid(id)) {
+    return apiError("VALIDATION_ERROR", "Hujjat ID si noto'g'ri.", 400);
+  }
+
+  const { error } = await supabase.from("legal_documents").delete().eq("id", id);
+  if (error) return apiError("LEGAL_DOC_DELETE_FAILED", error.message, 400);
+
+  await recordAdminAuditLog(supabase, {
+    adminUserId: user.userId,
+    action: "DELETE_LEGAL_DOCUMENT",
+    entityType: "legal_documents",
+    entityId: id,
+  });
+
+  return apiOk({ deleted: true });
 }

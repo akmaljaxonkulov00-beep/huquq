@@ -24,18 +24,17 @@ export async function POST(request: Request) {
   }
 
   const env = getServerEnv();
-  if (isAiProviderRestrictedForMinors(env.aiProvider)) {
-    return apiError(
-      "AI_PROVIDER_COMPLIANCE_BLOCKED",
-      `Tanlangan "${env.aiProvider}" provayderi voyaga yetmagan (18-) o'quvchilar kiradigan platforma shartlariga mos kelmagani uchun o'chirilgan. Iltimos, openai yoki anthropic provayderini sozlang.`,
-      403
-    );
-  }
-
   if (!isAiConfigured()) {
+    if (isAiProviderRestrictedForMinors(env.aiProvider)) {
+      return apiError(
+        "AI_PROVIDER_COMPLIANCE_BLOCKED",
+        `Tanlangan "${env.aiProvider}" provayderi AI_MINOR_COMPLIANCE_MODE=strict rejimida cheklangan. Iltimos, openai yoki anthropic provayderini sozlang yoki AI_MINOR_COMPLIANCE_MODE=standard qiling.`,
+        403
+      );
+    }
     return apiError(
       "AI_NOT_CONFIGURED",
-      "Kazus Lab AI baholash funksiyasi uchun serverda ruxsat etilgan AI_PROVIDER (openai yoki anthropic) va API kalitini sozlang.",
+      "Kazus Lab AI baholash funksiyasi uchun serverda AI_PROVIDER (groq, gemini, openai yoki anthropic) va tegishli API kalitini sozlang.",
       503
     );
   }

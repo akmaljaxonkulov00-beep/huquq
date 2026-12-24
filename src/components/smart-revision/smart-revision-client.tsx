@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import {
   Button,
   Card,
@@ -113,6 +113,14 @@ export function SmartRevisionClient() {
       await load();
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleDeleteCard = async (id: string) => {
+    const res = await fetch(`/api/revision?id=${id}`, { method: "DELETE" });
+    if (res.ok) {
+      pushToast({ kind: "info", title: "Kartochka o‘chirildi" });
+      await load();
     }
   };
 
@@ -261,12 +269,22 @@ export function SmartRevisionClient() {
                   {allCards.slice(0, 15).map((c) => (
                     <li
                       key={c.id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] p-2.5"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] p-2.5"
                     >
                       <span className="truncate pr-2 font-medium">{c.front_text}</span>
-                      <span className="shrink-0 text-[var(--text-secondary)]">
-                        {formatUzDate(c.next_review_at)}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-[var(--text-secondary)]">
+                          {formatUzDate(c.next_review_at)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCard(c.id)}
+                          aria-label="Kartochkani o'chirish"
+                          className="text-rose-600 hover:opacity-80"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </li>
                   ))}
                 </ul>

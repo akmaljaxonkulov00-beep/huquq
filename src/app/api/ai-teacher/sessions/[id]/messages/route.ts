@@ -73,18 +73,17 @@ export async function POST(
     );
   }
 
-  if (isAiProviderRestrictedForMinors(env.aiProvider)) {
-    return apiError(
-      "AI_PROVIDER_COMPLIANCE_BLOCKED",
-      `Tanlangan "${env.aiProvider}" provayderi voyaga yetmagan (18-) o'quvchilar kiradigan platforma shartlariga mos kelmagani uchun o'chirilgan. Iltimos, openai yoki anthropic provayderini sozlang.`,
-      403
-    );
-  }
-
   if (!isAiConfigured()) {
+    if (isAiProviderRestrictedForMinors(env.aiProvider)) {
+      return apiError(
+        "AI_PROVIDER_COMPLIANCE_BLOCKED",
+        `Tanlangan "${env.aiProvider}" provayderi AI_MINOR_COMPLIANCE_MODE=strict rejimida cheklangan. Iltimos, openai yoki anthropic provayderini sozlang yoki AI_MINOR_COMPLIANCE_MODE=standard qiling.`,
+        403
+      );
+    }
     return apiError(
       "AI_NOT_CONFIGURED",
-      "AI Teacher ishlashi uchun serverda ruxsat etilgan AI_PROVIDER (openai yoki anthropic) va API kaliti sozlanmagan.",
+      "AI Teacher ishlashi uchun serverda AI_PROVIDER (groq, gemini, openai yoki anthropic) va tegishli API kaliti sozlanmagan.",
       503
     );
   }
@@ -104,12 +103,16 @@ export async function POST(
     articleRef: c.article_ref,
   }));
 
-  await supabase.from("ai_messages").insert({
-    session_id: session.id,
-    user_id: user.userId,
-    role: "user",
-    content: parsed.data.message,
-  });
+  const { data: savedUserMsg } = await supabase
+    .from("ai_messages")
+    .insert({
+      session_id: session.id,
+      user_id: user.userId,
+      role: "user",
+      content: parsed.data.message,
+    })
+    .select("id")
+    .single();
 
   try {
     if (parsed.data.action === "summarize") {
@@ -263,6 +266,10 @@ export async function POST(
 
     return apiOk({ message: savedMsg, qa: qaRes.result });
   } catch (err) {
+    // AI xato bersa, yetim user xabarini o'chiramiz
+    if (savedUserMsg?.id) {
+      await supabase.from("ai_messages").delete().eq("id", savedUserMsg.id);
+    }
     if (err instanceof AIProviderComplianceError) {
       return apiError("AI_PROVIDER_COMPLIANCE_BLOCKED", err.message, 403);
     }

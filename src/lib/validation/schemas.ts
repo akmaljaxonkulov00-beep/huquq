@@ -91,6 +91,70 @@ export const CreateRevisionCardSchema = z.object({
   articleRef: z.string().trim().max(150).optional().nullable(),
 });
 
+export const UpdateRevisionCardSchema = z.object({
+  id: z.string().uuid(),
+  topic: z.string().trim().min(2).max(150).optional(),
+  frontText: z.string().trim().min(3).max(1000).optional(),
+  backText: z.string().trim().min(2).max(2000).optional(),
+  articleRef: z.string().trim().max(150).optional().nullable(),
+  status: z.enum(["active", "mastered", "archived"]).optional(),
+});
+
+export const AdminAchievementSchema = z.object({
+  id: z.string().uuid().optional(),
+  code: z.string().trim().min(2).max(80).regex(/^[a-z0-9_]+$/i, "Kod faqat harf, raqam va '_' dan iborat bo'lsin"),
+  title: z.string().trim().min(2).max(160),
+  description: z.string().trim().min(3).max(500),
+  xpReward: z.number().int().min(0).max(5000),
+  criteria: z.record(z.unknown()).default({}),
+  status: z.enum(["active", "archived"]).default("active"),
+});
+
+export const AdminNotificationSchema = z.object({
+  userId: z.string().uuid().optional().nullable(),
+  broadcast: z.boolean().default(false),
+  title: z.string().trim().min(2).max(180),
+  body: z.string().trim().min(3).max(2000),
+  category: z.enum(["system", "study", "legal", "exam", "achievement"]).default("system"),
+  actionUrl: z.string().trim().max(250).optional().nullable(),
+});
+
+export const AdminAdjustXpSchema = z.object({
+  userId: z.string().uuid(),
+  xpDelta: z.number().int().min(-5000).max(5000),
+  reason: z.string().trim().min(3).max(250),
+});
+
+export const AdminUniversityOnlySchema = z.object({
+  id: z.string().uuid().optional(),
+  name: z.string().trim().min(3).max(220),
+  shortName: z.string().trim().min(2).max(40),
+  city: z.string().trim().min(2).max(80),
+  websiteUrl: z.string().url().optional().nullable().or(z.literal("")),
+  description: z.string().trim().max(1000).default(""),
+  isDemo: z.boolean().default(false),
+  status: z.enum(["draft", "published", "archived"]).default("published"),
+});
+
+export const AdminProgramSchema = z.object({
+  id: z.string().uuid().optional(),
+  universityId: z.string().uuid(),
+  name: z.string().trim().min(2).max(200),
+  code: z.string().trim().max(40).optional().nullable(),
+  studyForm: z.enum(["kunduzgi", "sirtqi", "kechki", "masofaviy"]).default("kunduzgi"),
+  language: z.string().trim().min(2).max(60).default("O'zbek"),
+  requiredSubjects: z.array(z.string()).min(1),
+  academicYear: z.string().trim().min(4).max(30).default("2026-2027"),
+  certificateBenefitNote: z.string().trim().min(3).max(1000),
+  applicationDeadline: z.string().optional().nullable().or(z.literal("")),
+  officialSourceName: z.string().trim().min(2).max(200),
+  officialSourceUrl: z.string().url().optional().nullable().or(z.literal("")),
+  verifiedAt: z.string().optional().nullable().or(z.literal("")),
+  isOutdated: z.boolean().default(false),
+  isDemo: z.boolean().default(false),
+  status: z.enum(["draft", "published", "archived"]).default("published"),
+});
+
 export const AdminQuestionSchema = z.object({
   id: z.string().uuid().optional(),
   subject: z.string().trim().min(2).max(100).default("Huquqshunoslik"),

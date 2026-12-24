@@ -37,7 +37,7 @@ export function getAIModelConfig(
     provider,
     chatModel: configuredModel || DEFAULT_CHAT_MODELS[provider] || "",
     temperature: 0.2,
-    maxTokens: 2400,
+    maxTokens: 3200,
     timeoutMs: env.aiTimeoutMs,
     maxRetries: env.aiMaxRetries,
     complianceRestricted: isAiProviderRestrictedForMinors(provider),

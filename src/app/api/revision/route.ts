@@ -1,6 +1,10 @@
 import { apiError, apiOk } from "@/lib/security/rate-limit";
 import { requireStudentOrAdmin } from "@/lib/auth/guards";
-import { CreateRevisionCardSchema } from "@/lib/validation/schemas";
+import { isValidUuid } from "@/lib/utils";
+import {
+  CreateRevisionCardSchema,
+  UpdateRevisionCardSchema,
+} from "@/lib/validation/schemas";
 
 export async function GET(request: Request) {
   const guard = await requireStudentOrAdmin(request, "revision-list");
@@ -76,4 +80,65 @@ export async function POST(request: Request) {
   }
 
   return apiOk({ card }, 201);
+}
+
+export async function PATCH(request: Request) {
+  const guard = await requireStudentOrAdmin(request, "revision-update");
+  if (!guard.ok) return guard.response;
+
+  const body = await request.json().catch(() => null);
+  const parsed = UpdateRevisionCardSchema.safeParse(body);
+  if (!parsed.success) {
+    return apiError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Kartochka ma'lumotlari noto'g'ri.",
+      400
+    );
+  }
+
+  const { user, supabase } = guard;
+  const d = parsed.data;
+  const { data: updated, error } = await supabase
+    .from("revision_cards")
+    .update({
+      ...(d.topic !== undefined ? { topic: d.topic } : {}),
+      ...(d.frontText !== undefined ? { front_text: d.frontText } : {}),
+      ...(d.backText !== undefined ? { back_text: d.backText } : {}),
+      ...(d.articleRef !== undefined ? { article_ref: d.articleRef } : {}),
+      ...(d.status !== undefined ? { status: d.status } : {}),
+    })
+    .eq("id", d.id)
+    .eq("user_id", user.userId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !updated) {
+    return apiError("CARD_UPDATE_FAILED", error?.message ?? "Kartochka topilmadi.", 404);
+  }
+
+  return apiOk({ card: updated });
+}
+
+export async function DELETE(request: Request) {
+  const guard = await requireStudentOrAdmin(request, "revision-delete");
+  if (!guard.ok) return guard.response;
+
+  const { searchParams } = new URL(request.url);
+  const id = searchParams.get("id");
+  if (!id || !isValidUuid(id)) {
+    return apiError("VALIDATION_ERROR", "Kartochka ID si noto'g'ri.", 400);
+  }
+
+  const { user, supabase } = guard;
+  const { error } = await supabase
+    .from("revision_cards")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", user.userId);
+
+  if (error) {
+    return apiError("CARD_DELETE_FAILED", error.message, 400);
+  }
+
+  return apiOk({ deleted: true });
 }

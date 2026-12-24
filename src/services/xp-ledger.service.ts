@@ -117,7 +117,108 @@ export async function awardVerifiedXp(
     }
   }
 
+  // Avtomatik yutuqlarni tekshirish va berish
+  await checkAndAwardAchievements(db, params.userId, params.scorePercent).catch(() => null);
+
   return { xpAwarded: xpAmount };
+}
+
+async function checkAndAwardAchievements(
+  db: SupabaseClient,
+  userId: string,
+  latestScorePercent?: number
+) {
+  const [
+    { data: achievements },
+    { data: earned },
+    { count: testCount },
+    { count: examCount },
+    { count: kazusCount },
+    { count: revisionCount },
+  ] = await Promise.all([
+    db.from("achievements").select("*").eq("status", "active"),
+    db.from("user_achievements").select("achievement_id").eq("user_id", userId),
+    db
+      .from("test_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("status", "submitted"),
+    db
+      .from("exam_sessions")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .in("status", ["submitted", "auto_submitted"]),
+    db
+      .from("case_attempts")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("status", "evaluated"),
+    db
+      .from("revision_progress")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId),
+  ]);
+
+  const earnedSet = new Set((earned ?? []).map((e) => e.achievement_id));
+
+  for (const ach of achievements ?? []) {
+    if (earnedSet.has(ach.id)) continue;
+    const criteria = (ach.criteria ?? {}) as Record<string, unknown>;
+    const type = String(criteria.type ?? "");
+    const targetCount = Number(criteria.count ?? 1);
+    const minPercent = Number(criteria.min_percent ?? 90);
+
+    let qualified = false;
+    if (type === "test_completed" && (testCount ?? 0) >= targetCount) qualified = true;
+    if (type === "exam_completed" && (examCount ?? 0) >= targetCount) qualified = true;
+    if (type === "kazus_completed" && (kazusCount ?? 0) >= targetCount) qualified = true;
+    if (type === "revision_count" && (revisionCount ?? 0) >= targetCount) qualified = true;
+    if (type === "high_score" && (latestScorePercent ?? 0) >= minPercent) qualified = true;
+
+    if (!qualified) continue;
+
+    const { error: achErr } = await db.from("user_achievements").insert({
+      user_id: userId,
+      achievement_id: ach.id,
+      status: "active",
+    });
+
+    if (achErr) continue;
+
+    const reward = Number(ach.xp_reward ?? 0);
+    if (reward > 0) {
+      const { error: txErr } = await db.from("xp_transactions").insert({
+        user_id: userId,
+        source_type: "achievement",
+        source_id: ach.id,
+        idempotency_key: `achievement:${userId}:${ach.id}`,
+        xp_amount: reward,
+        reason: `Yutuq qo'lga kiritildi: ${ach.title}`,
+        status: "confirmed",
+      });
+      if (!txErr) {
+        const { data: prof } = await db
+          .from("profiles")
+          .select("xp_total")
+          .eq("id", userId)
+          .maybeSingle();
+        const nextTotal = Number(prof?.xp_total ?? 0) + reward;
+        const levelInfo = calculateLevelFromXp(nextTotal);
+        await db
+          .from("profiles")
+          .update({ xp_total: nextTotal, level: levelInfo.level })
+          .eq("id", userId);
+      }
+    }
+
+    await db.from("notifications").insert({
+      user_id: userId,
+      title: `Yangi yutuq: ${ach.title}!`,
+      body: `${ach.description}${reward > 0 ? ` (+${reward} XP)` : ""}`,
+      category: "achievement",
+      action_url: "/gamification",
+    });
+  }
 }
 
 export async function updateKnowledgeProgressForTopics(
